@@ -1,0 +1,109 @@
+# ============================================================
+# Stage 1 - Builder
+# ============================================================
+FROM alpine:3.24 AS builder
+
+ENV LANG=C.UTF-8
+ENV JAVA_HOME=/usr/lib/jvm/java-17-openjdk
+ENV PATH="${JAVA_HOME}/bin:${PATH}"
+
+RUN apk add --no-cache \
+    openjdk17-jdk \
+    ca-certificates \
+    java-cacerts \
+    curl \
+    wget \
+    jq \
+    tar \
+    fontconfig \
+    ttf-dejavu \
+    font-noto \
+    gcompat \
+    musl-locales \
+    musl-locales-lang \
+    tzdata \
+    libsecret \
+    libxml2 \
+    libgsf \
+    p11-kit \
+    openssl \
+    coreutils \
+    bash
+
+# Collect shared libraries
+RUN mkdir -p /opt/libs && \
+    find /usr/lib -name "*.so*" -exec cp -a {} /opt/libs/ \; && \
+    find /lib -name "*.so*" -exec cp -a {} /opt/libs/ \;
+
+# Runtime assets
+RUN mkdir -p /opt/runtime-assets && \
+    cp -a /usr/share/fonts /opt/runtime-assets/fonts && \
+    cp -a /etc/fonts /opt/runtime-assets/fonts-conf && \
+    cp -a /usr/share/zoneinfo /opt/runtime-assets/zoneinfo
+
+# ============================================================
+# Stage 2 - Runtime
+# ============================================================
+FROM alpine:3.24
+
+ENV LANG=en_GB.UTF-8
+ENV LC_ALL=en_GB.UTF-8
+
+ENV JAVA_HOME=/usr/lib/jvm/java-17-openjdk
+ENV PATH="${JAVA_HOME}/bin:${PATH}"
+ENV LD_LIBRARY_PATH=/opt/libs
+
+# Runtime packages
+RUN apk add --no-cache \
+    openjdk17-jdk \
+    ca-certificates \
+    java-cacerts \
+    bash \
+    gcompat \
+    openssl \
+    fontconfig \
+    musl-locales \
+    musl-locales-lang \
+    tzdata
+
+# Shared libraries
+COPY --from=builder /opt/libs /opt/libs
+
+# Fonts and font configuration
+COPY --from=builder /opt/runtime-assets/fonts /usr/share/fonts
+COPY --from=builder /opt/runtime-assets/fonts-conf /etc/fonts
+
+# Timezone data
+COPY --from=builder /opt/runtime-assets/zoneinfo /usr/share/zoneinfo
+
+# Build font cache
+RUN fc-cache -fv
+
+# Non-root user
+ENV USER_ID=1010
+ENV USER_NAME=appuser
+
+RUN addgroup -g ${USER_ID} ${USER_NAME} && \
+    adduser -D \
+    -u ${USER_ID} \
+    -G ${USER_NAME} \
+    -s /bin/sh \
+    ${USER_NAME}
+
+COPY --chmod=755 entrypoint.sh /__cacert_entrypoint.sh
+
+USER ${USER_ID}
+
+ENTRYPOINT ["/__cacert_entrypoint.sh"]
+
+CMD ["java", "-version"]
+
+docker run --rm drop1/jdk:17_alpine3.24 java -version
+docker run --rm drop1/jdk:17_alpine3.24 openssl version
+docker run --rm drop1/jdk:17_alpine3.24 bash --version
+docker run --rm drop1/jdk:17_alpine3.24 fc-list | head
+docker run --rm drop1/jdk:17_alpine3.24 sh -c 'echo $LD_LIBRARY_PATH'
+docker run --rm drop1/jdk:17_alpine3.24 sh -c 'echo $JAVA_HOME'
+docker run --rm drop1/jdk:17_alpine3.24 sh -c 'ldd $JAVA_HOME/bin/java'
+
+

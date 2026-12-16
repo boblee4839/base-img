@@ -1,0 +1,4 @@
+docker run --rm liquibase-bigquery:5.0.3 gcloud version
+docker run --rm liquibase-bigquery:5.0.3 bq version
+docker run --rm liquibase-bigquery:5.0.3 gsutil version
+docker run --rm liquibase-bigquery:5.0.3 liquibase --version

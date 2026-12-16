@@ -1,0 +1,220 @@
+# syntax=docker/dockerfile:1.7
+###################################################
+# Stage 1 - Google Cloud SDK
+###################################################
+FROM debian:trixie-slim AS gcloud-builder
+
+ARG CLOUD_SDK_VERSION=591.0.0
+
+ENV PATH="/google-cloud-sdk/bin:${PATH}"
+
+RUN set -eux; \
+    groupadd -g 1000 cloudsdk; \
+    useradd -u 1000 -g cloudsdk -m cloudsdk; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+            ca-certificates \
+            curl \
+            python3 \
+            python3-crcmod \
+            python3-openssl; \
+    rm -rf /var/lib/apt/lists/*
+
+RUN set -eux; \
+    case "$(dpkg --print-architecture)" in \
+        amd64) ARCH=x86_64 ;; \
+        arm64) ARCH=arm ;; \
+        *) echo "Unsupported architecture: $(dpkg --print-architecture)" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSLO \
+      "https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-${CLOUD_SDK_VERSION}-linux-${ARCH}.tar.gz"; \
+    tar -xzf "google-cloud-cli-${CLOUD_SDK_VERSION}-linux-${ARCH}.tar.gz"; \
+    rm -f "google-cloud-cli-${CLOUD_SDK_VERSION}-linux-${ARCH}.tar.gz"; \
+    gcloud config set core/disable_usage_reporting true; \
+    gcloud config set component_manager/disable_update_check true; \
+    gcloud config set metrics/environment docker_image; \
+    gcloud components install gsutil bq alpha beta
+
+# RUN find /google-cloud-sdk \
+#     -type f \
+#     \( -name "*.pem" -o -name "*.key" \) \
+#     -delete 2>/dev/null || true
+
+###################################################
+# Stage 2 - Liquibase Builder
+###################################################
+FROM debian:trixie-slim AS builder
+
+ARG LIQUIBASE_VERSION=5.0.3
+ARG LB_SHA256=865aab391be9cbe3fee22461392d5d29aa76652596598b14700a3f5f05c9e2b7
+
+ARG LPM_VERSION=0.3.5
+
+ARG SIMBA_JDBC_BQ_VERSION=42_1.8.1.1003
+
+ENV LIQUIBASE_HOME=/liquibase
+
+WORKDIR /liquibase
+
+###################################################
+# Builder Dependencies
+###################################################
+
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+        ca-certificates \
+        curl \
+        unzip \
+        openjdk-21-jre-headless \
+        python3 \
+        python3-crcmod \
+        python3-openssl; \
+    rm -rf /var/lib/apt/lists/*
+
+RUN mkdir -p /liquibase/lib
+
+###################################################
+# Google Cloud SDK
+###################################################
+
+COPY --from=gcloud-builder /google-cloud-sdk /liquibase/google-cloud-sdk
+
+ENV PATH="/liquibase/google-cloud-sdk/bin:${PATH}"
+
+###################################################
+# Liquibase
+###################################################
+
+RUN set -eux; \
+    curl -fsSL \
+      -o liquibase.tar.gz \
+      "https://github.com/liquibase/liquibase/releases/download/v${LIQUIBASE_VERSION}/liquibase-${LIQUIBASE_VERSION}.tar.gz"; \
+    echo "${LB_SHA256}  liquibase.tar.gz" | sha256sum -c -; \
+    tar -xzf liquibase.tar.gz; \
+    rm -f liquibase.tar.gz; \
+    rm -rf \
+      examples \
+      internal/lib-test \
+      licenses || true; \
+    find . \
+      -maxdepth 1 \
+      -type f \
+      \( \
+        -name "*.txt" \
+        -o -name "*.md" \
+      \) \
+      -delete
+
+###################################################
+# Liquibase Package Manager
+###################################################
+
+RUN set -eux; \
+    case "$(dpkg --print-architecture)" in \
+        amd64) DOWNLOAD_ARCH="" ;; \
+        arm64) DOWNLOAD_ARCH="-arm64" ;; \
+        *) echo "Unsupported architecture" >&2; exit 1 ;; \
+    esac; \
+    BASE_URL="https://github.com/liquibase/liquibase-package-manager/releases/download/v${LPM_VERSION}"; \
+    curl -fsSLO "${BASE_URL}/checksums.txt"; \
+    FILE="lpm-${LPM_VERSION}-linux${DOWNLOAD_ARCH}.zip"; \
+    SHA="$(grep " ${FILE}" checksums.txt | awk '{print $1}')"; \
+    curl -fsSL -o "${FILE}" "${BASE_URL}/${FILE}"; \
+    echo "${SHA}  ${FILE}" | sha256sum -c -; \
+    unzip -q "${FILE}" -d bin; \
+    chmod +x bin/*; \
+    rm -f "${FILE}" checksums.txt
+
+###################################################
+# Simba BigQuery JDBC
+###################################################
+
+RUN set -eux; \
+    curl -fsSL \
+      -o SimbaJDBC.zip \
+      "https://storage.googleapis.com/simba-bq-release/jdbc/SimbaJDBCDriverforGoogleBigQuery${SIMBA_JDBC_BQ_VERSION}.zip"; \
+    mkdir -p /tmp/simba; \
+    unzip -q SimbaJDBC.zip -d /tmp/simba; \
+    find /tmp/simba \
+      -type f \
+      -name "*.jar" \
+      -exec cp -p {} /liquibase/lib/ \;; \
+    rm -rf /tmp/simba SimbaJDBC.zip
+
+###################################################
+# Liquibase BigQuery Extension + Cleanup
+###################################################
+
+RUN set -eux; \
+    ln -sf /liquibase/bin/lpm /usr/local/bin/lpm; \
+    lpm add liquibase-bigquery --global; \
+    rm -f /liquibase/bin/lpm; \
+    rm -rf /root/.cache
+    #   /root/.liquibase \
+    #   /liquibase/google-cloud-sdk/help \
+    #   /liquibase/google-cloud-sdk/.install \
+    #   /liquibase/google-cloud-sdk/.backup || true
+RUN set -eux; \
+    find /liquibase/google-cloud-sdk \
+      -type d \
+      \( \
+        -name test -o -name tests \
+      \) \
+      -exec rm -rf {} + || true; \
+    find /liquibase -type d -name "__pycache__" -exec rm -rf {} +; \
+    find /liquibase -type f \( -name "*.pyc" -o -name "*.pyo" \) -delete
+
+###################################################
+# Final Runtime Image
+###################################################
+
+FROM debian:trixie-slim
+
+LABEL maintainer="hareesh" \
+      name="gcloud-liquibase-bigquery" \
+      description="Liquibase + Google Cloud SDK + BigQuery"
+
+ENV LIQUIBASE_HOME=/liquibase \
+    CLOUDSDK_CONFIG=/liquibase/.config/gcloud \
+    HOME=/liquibase \
+    PATH="/liquibase/google-cloud-sdk/bin:${PATH}" \
+    REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt
+
+###################################################
+# Runtime Packages
+###################################################
+
+RUN set -eux; \
+    apt-get update; \
+    groupadd -g 1010 liquibase; \
+    useradd -u 1010 -g liquibase -m liquibase; \
+    apt-get install -y --no-install-recommends \
+        ca-certificates tzdata krb5-user libpam-krb5 openjdk-21-jre-headless bash python3 python3-openssl python3-crcmod coreutils; \
+    mkdir -p /liquibase/bin /liquibase/lib /liquibase/.config/gcloud && \
+    chown -R 1010:1010 /liquibase; \
+    chmod -R 0775 /liquibase
+
+
+WORKDIR /liquibase
+
+COPY --from=builder --chown=1010:1010 --chmod=0775 /liquibase /liquibase
+COPY --chown=1010:1010 --chmod=0775 source/ /liquibase/
+
+RUN set -eux; \
+    ln -sf /liquibase/liquibase /usr/local/bin/liquibase; \
+    apt-get clean && rm -rf /var/lib/apt/lists/*; \
+    update-ca-certificates
+
+USER 1010
+
+VOLUME [ \
+  "/liquibase/changelog", \
+  "/liquibase/classpath", \
+  "/liquibase/.config/gcloud", \
+  "/root/.config/gcloud" \
+]
+
+ENTRYPOINT ["/liquibase/docker-entrypoint.sh"]
+
+CMD ["bash"]

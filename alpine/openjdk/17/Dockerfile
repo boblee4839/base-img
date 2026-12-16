@@ -11,7 +11,7 @@ RUN set -eux; \
     apk update && apk upgrade && \
     apk add --no-cache \
         fontconfig ttf-dejavu \
-        gnupg \
+        gnupg gcompat \
         ca-certificates p11-kit-trust \
         musl-locales musl-locales-lang \
         tzdata \

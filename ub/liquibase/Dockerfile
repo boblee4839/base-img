@@ -168,11 +168,6 @@ ENV liquibase_HOME="/liquibase" \
     HOME="/liquibase" \
     REQUESTS_CA_BUNDLE="/etc/ssl/certs/ca-certificates.crt"
 
-# # Install dependencies
-# RUN apt-get update -yqq && apt-get upgrade -yqq && \
-#     DEBIAN_FRONTEND=noninteractive apt-get install -yqq --no-install-recommends \
-#         ca-certificates krb5-user libpam-krb5 gnupg openjdk-21-jre-headless  python3 python3-openssl python3-crcmod
-
 RUN set -eux; \
     apt-get update -yqq; \
     apt-get upgrade -yqq; \
@@ -195,6 +190,6 @@ RUN ln -s /liquibase/bin/lpm /usr/local/bin/lpm; \
     ln -s /liquibase/liquibase /usr/local/bin/liquibase; \
     apt-get clean && rm -rf /var/lib/apt/lists/* 
 USER 1010
-VOLUME ["/liquibase/changelog", "/liquibase/classpath", "/liquibase/.config/gcloud", "/root/.config/gcloud"]
+VOLUME ["/liquibase/changelog", "/liquibase/classpath", "/liquibase/.config/gcloud", "/root/.config/gcloud","/liquibase/.config/gcloud"]
 ENTRYPOINT ["/liquibase/docker-entrypoint.sh"]
 CMD ["bash"]

@@ -29,12 +29,12 @@ RUN set -eux; \
 		libreadline-dev \
 		libsqlite3-dev \
 		libssl-dev \
-		make \
-		tk-dev \
-		uuid-dev \
-		wget \
 		xz-utils \
 		zlib1g-dev \
+		tk-dev \
+		make \
+		uuid-dev \
+		wget \
 		bash curl \
 		busybox \
 		traceroute
